@@ -1,4 +1,4 @@
-name: Build OpenWrt EDMA/NSS (MX4200 v1 & v2)
+name: Build OpenWrt PPE/NSS (MX4200 v1 & v2)
 
 on:
   workflow_dispatch:
@@ -23,11 +23,11 @@ permissions:
   contents: read
 
 env:
-  OPENWRT_REPOSITORY: JuliusBairaktaris/openwrt-nss-edma
-  OPENWRT_BRANCH: nss-edma-rework
+  OPENWRT_REPOSITORY: JuliusBairaktaris/openwrt-ppe-nss
+  OPENWRT_BRANCH: ppe-nss
 
   NSS_REPOSITORY: JuliusBairaktaris/nss-packages
-  NSS_BRANCH: edma-nss
+  NSS_BRANCH: ppe-nss
 
 
 jobs:
@@ -167,10 +167,10 @@ jobs:
       #
       # This prevents the branch moving between the check and the actual build.
       #
-      - name: Checkout OpenWrt EDMA/NSS buildroot
+      - name: Checkout OpenWrt PPE/NSS buildroot
         uses: actions/checkout@v7
         with:
-          repository: JuliusBairaktaris/openwrt-nss-edma
+          repository: ${{ env.OPENWRT_REPOSITORY }}
           ref: ${{ needs.check-upstream.outputs.openwrt_sha }}
           path: openwrt
           fetch-depth: 0
@@ -201,91 +201,6 @@ jobs:
           fi
 
           echo "OpenWrt version: $(./scripts/getver.sh)"
-
-      - name: Prepare feeds and custom packages
-        env:
-          NSS_SHA: ${{ needs.check-upstream.outputs.nss_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd openwrt
-
-          #
-          # Start from the feeds belonging to the exact OpenWrt revision we
-          # checked out, then append Julius's NSS feed pinned to the exact
-          # revision discovered by check-upstream.
-          #
-          cp feeds.conf.default feeds.conf
-
-          echo \
-            "src-git nss https://github.com/JuliusBairaktaris/nss-packages.git^${NSS_SHA}" \
-            >> feeds.conf
-
-          echo
-          echo "Feeds:"
-          cat feeds.conf
-          echo
-
-          #
-          # Custom packages used by the SLUDGE builds.
-          #
-          cd package
-
-          git clone --depth 1 \
-            https://github.com/ChesterGoodiny/luci-theme-proton2025.git
-
-          cd ..
-
-          #
-          # NSS packages must exist before defconfig resolves the ath11k/NSS
-          # dependency tree.
-          #
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
-
-          if ! ./scripts/feeds list -r nss | grep -q 'qca-nss-drv'; then
-            echo "NSS feed did not install correctly." >&2
-            exit 1
-          fi
-
-      - name: Apply custom files and patches
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd openwrt
-
-          #
-          # Root filesystem overlay.
-          #
-          if [ -d ../custom/files ]; then
-            mkdir -p files
-            cp -a ../custom/files/. files/
-
-            find files/ -type f \
-              -exec sh -c \
-                'head -n1 "$1" | grep -q "^#!" && chmod +x "$1"' \
-                _ {} \;
-          fi
-
-                    #
-          # Apply common and device-specific buildroot overlays.
-          #
-          # A file under custom/buildroot/mx4200v1 is copied only into the
-          # mx4200v1 build, and vice versa for mx4200v2.
-          # A file under custom/buildroot/common is copied into both.
-          #
-          DEVICE="${{ matrix.device }}"
-
-          for scope in common "$DEVICE"; do
-            OVERLAY="../custom/buildroot/${scope}"
-
-            if [ -d "$OVERLAY" ]; then
-              echo "Applying buildroot overlay: ${scope}"
-              cp -a "$OVERLAY"/. .
-            fi
-          done
 
       - name: Select build configuration
         env:
@@ -351,6 +266,111 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare feeds and custom packages
+        env:
+          NSS_SHA: ${{ needs.check-upstream.outputs.nss_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd openwrt
+
+          #
+          # Start from the feeds belonging to the exact OpenWrt revision we
+          # checked out, then append Julius's NSS feed pinned to the exact
+          # revision discovered by check-upstream.
+          #
+          cp feeds.conf.default feeds.conf
+
+          echo \
+            "src-git nss https://github.com/JuliusBairaktaris/nss-packages.git^${NSS_SHA}" \
+            >> feeds.conf
+
+          echo
+          echo "Feeds:"
+          cat feeds.conf
+          echo
+
+          #
+          # Custom packages used by the SLUDGE builds.
+          #
+          cd package
+
+          git clone --depth 1 \
+            https://github.com/ChesterGoodiny/luci-theme-proton2025.git
+
+          cd ..
+
+          # Keep the custom theme on the existing nginx LuCI backend.
+          for patchfile in ../custom/package-patches/luci-theme-proton2025/*.patch; do
+            [ -f "$patchfile" ] || continue
+            patch --batch --forward -d package/luci-theme-proton2025 -p1 < "$patchfile"
+          done
+
+          #
+          # NSS packages must exist before defconfig resolves the ath11k/NSS
+          # dependency tree.
+          #
+          ./scripts/feeds update -a
+          # Install selected packages and their dependencies. Importing every
+          # package also imports unrelated Kconfig menus into this build.
+          sed -n 's/^CONFIG_PACKAGE_\(.*\)=[ym]$/\1/p' .config |
+            xargs -r ./scripts/feeds install
+
+          # The PPE/NSS feed supplies firmware; the host driver is in core.
+          if ! ./scripts/feeds list -r nss | grep -q 'nss-firmware'; then
+            echo "NSS feed did not install correctly." >&2
+            exit 1
+          fi
+
+          # Hardware SQM comes from the same pinned fork as Julius's builder.
+          for patchfile in ../custom/feed-patches/packages/*.patch; do
+            [ -f "$patchfile" ] || continue
+            patch --batch --forward -d feeds/packages -p1 < "$patchfile"
+          done
+
+          # Refresh metadata after changing the sqm-scripts recipe.
+          ./scripts/feeds update -i packages
+          ./scripts/feeds install -p packages sqm-scripts
+
+      - name: Apply custom files and patches
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd openwrt
+
+          #
+          # Root filesystem overlay.
+          #
+          if [ -d ../custom/files ]; then
+            mkdir -p files
+            cp -a ../custom/files/. files/
+
+            find files/ -type f \
+              -exec sh -c \
+                'head -n1 "$1" | grep -q "^#!" && chmod +x "$1"' \
+                _ {} \;
+          fi
+
+          #
+          # Apply common and device-specific buildroot overlays.
+          #
+          # A file under custom/buildroot/mx4200v1 is copied only into the
+          # mx4200v1 build, and vice versa for mx4200v2.
+          # A file under custom/buildroot/common is copied into both.
+          #
+          DEVICE="${{ matrix.device }}"
+
+          for scope in common "$DEVICE"; do
+            OVERLAY="../custom/buildroot/${scope}"
+
+            if [ -d "$OVERLAY" ]; then
+              echo "Applying buildroot overlay: ${scope}"
+              cp -a "$OVERLAY"/. .
+            fi
+          done
+
       - name: Resolve and validate configuration
         shell: bash
         run: |
@@ -358,7 +378,11 @@ jobs:
 
           cd openwrt
 
-          make defconfig
+          make defconfig 2>&1 | tee /tmp/sludge-defconfig.log
+          if grep -q 'error: recursive dependency detected' /tmp/sludge-defconfig.log; then
+            echo "Kconfig contains recursive dependencies; refusing an unresolved configuration." >&2
+            exit 1
+          fi
 
           DEVICE="${{ matrix.device }}"
 
@@ -381,34 +405,30 @@ jobs:
           }
 
           #
-          # Common EDMA/NSS + 802.11s requirements.
+          # PPE/NSS + 802.11s requirements.
           #
-          require_config "CONFIG_PACKAGE_kmod-qca-nss-drv=y"
-          require_config "CONFIG_PACKAGE_kmod-qca-nss-ecm=y"
-          require_config "CONFIG_PACKAGE_kmod-qca-nss-drv-wifi-meshmgr=y"
-
-          require_config "CONFIG_ATH11K_NSS_SUPPORT=y"
-          require_config "CONFIG_ATH11K_NSS_MESH_SUPPORT=y"
-
-          require_config "CONFIG_PACKAGE_MAC80211_NSS_SUPPORT=y"
+          require_config "CONFIG_PACKAGE_kmod-nss-wifi-drv=y"
+          require_config "CONFIG_ATH11K_NSS_WIFI=y"
+          require_config "CONFIG_PACKAGE_kmod-nft-bridge=y"
+          require_config "CONFIG_PACKAGE_wpad-openssl=y"
           require_config "CONFIG_PACKAGE_MAC80211_MESH=y"
-
           require_config "CONFIG_NSS_FIRMWARE_VERSION_11_4=y"
+          require_config "CONFIG_PACKAGE_sqm-scripts=y"
+          require_config "CONFIG_PACKAGE_luci-app-sqm=y"
+          require_config "CONFIG_PACKAGE_tc-full=y"
+          require_config "CONFIG_PACKAGE_devlink=y"
+          require_config "CONFIG_PACKAGE_kmod-sched-mqprio=y"
+          require_config "CONFIG_PACKAGE_kmod-sched-flower=y"
+          require_config "CONFIG_PACKAGE_static-neighbor-reports=y"
+          require_config "CONFIG_PACKAGE_libuci-lua=y"
+          require_config "CONFIG_PACKAGE_luci-theme-proton2025=y"
+          require_config "CONFIG_PACKAGE_luci-nginx=y"
 
-          #
-          # The two MX4200 revisions have different RAM sizes and therefore
-          # require different compile-time ath11k/NSS memory profiles.
-          #
-          case "$DEVICE" in
-            mx4200v1)
-              require_config "CONFIG_ATH11K_MEM_PROFILE_512M=y"
-              require_config "CONFIG_NSS_MEM_PROFILE_MEDIUM=y"
-              ;;
-            mx4200v2)
-              require_config "CONFIG_ATH11K_MEM_PROFILE_1G=y"
-              require_config "CONFIG_NSS_MEM_PROFILE_HIGH=y"
-              ;;
-          esac
+          # Memory profiles from the archived driver no longer exist.
+          # v1 receives its reduced ath11k rings through its device overlay.
+          if [ "$DEVICE" = mx4200v1 ]; then
+            test -s package/kernel/mac80211/patches/ath11k/999-999-ath11k-mx4200v1-reduce-rx-rings.patch
+          fi
 
           #
           # These belong to the old Qosmio/QSDK-style data plane and must not
@@ -416,13 +436,22 @@ jobs:
           #
           reject_config "CONFIG_PACKAGE_kmod-qca-nss-dp=y"
           reject_config "CONFIG_PACKAGE_kmod-qca-ssdk=y"
+          reject_config "CONFIG_PACKAGE_kmod-qca-nss-drv=y"
+          reject_config "CONFIG_PACKAGE_kmod-qca-nss-ecm=y"
+          reject_config "CONFIG_PACKAGE_sqm-scripts-nss=y"
+          reject_config "CONFIG_PACKAGE_luci-app-nss=y"
+          reject_config "CONFIG_PACKAGE_luci-app-nssqos=y"
+          reject_config "CONFIG_PACKAGE_uhttpd=y"
+
+          grep -Fq 'PKG_SOURCE_VERSION:=13a10078015b08007850a394543dbe7151e94c18' feeds/packages/net/sqm-scripts/Makefile
+          grep -Fq "set nss-wifi.general.firmware='11.4'" files/etc/uci-defaults/95-sludge-ppe-nss-migration
 
           echo
-          echo "EDMA/NSS configuration sanity checks passed for ${DEVICE}."
+          echo "PPE/NSS configuration sanity checks passed for ${DEVICE}."
           echo
 
           grep -E \
-            '^(CONFIG_(ATH11K.*(NSS|MEM_PROFILE)|PACKAGE_.*(qca-nss|qca-ppe)|MAC80211_NSS|MAC80211_MESH|NSS_FIRMWARE_VERSION|NSS_MEM_PROFILE))' \
+            '^(CONFIG_(ATH11K_NSS_WIFI|PACKAGE_.*(nss-wifi|nss-firmware|sqm|devlink|tc-full)|PACKAGE_MAC80211_MESH|NSS_FIRMWARE_VERSION))' \
             .config || true
 
       - name: Download sources

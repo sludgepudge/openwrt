@@ -1,0 +1,27 @@
+From: SLUDGE OpenWrt build
+Subject: [PATCH] ath11k: retain reduced RX ring sizes for MX4200 v1
+
+The PPE/NSS driver does not provide the archived driver's compile-time
+512M memory profile. Retain the RX ring sizes used by the working 512M
+build. This patch is copied only into the MX4200 v1 buildroot; the v2
+continues to use upstream ring sizes.
+
+The new NSS buffer pool is separately bounded by nss-wifi-drv. This
+change controls ath11k's rings, not that pool or the Wi-Fi firmware.
+
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -219,7 +219,7 @@
+-#define DP_RXDMA_BUF_RING_SIZE		4096
+-#define DP_RXDMA_REFILL_RING_SIZE	2048
++#define DP_RXDMA_BUF_RING_SIZE		2048
++#define DP_RXDMA_REFILL_RING_SIZE	1024
+ #define DP_RXDMA_ERR_DST_RING_SIZE	1024
+-#define DP_RXDMA_MON_STATUS_RING_SIZE	1024
+-#define DP_RXDMA_MONITOR_BUF_RING_SIZE	4096
+-#define DP_RXDMA_MONITOR_DST_RING_SIZE	2048
+-#define DP_RXDMA_MONITOR_DESC_RING_SIZE	4096
++#define DP_RXDMA_MON_STATUS_RING_SIZE	512
++#define DP_RXDMA_MONITOR_BUF_RING_SIZE	128
++#define DP_RXDMA_MONITOR_DST_RING_SIZE	128
++#define DP_RXDMA_MONITOR_DESC_RING_SIZE	2048

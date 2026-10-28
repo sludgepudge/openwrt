@@ -1,0 +1,15 @@
+From: SLUDGE OpenWrt build
+Subject: [PATCH] proton2025: retain the nginx LuCI backend
+
+These images already expose LuCI RPC through nginx-mod-luci. The theme's
+unconditional uhttpd-mod-ubus dependency makes it unavailable when uhttpd
+is disabled. Do not introduce a second HTTP server to satisfy that
+dependency. The existing LuCI base and RPC backend remain selected.
+
+--- a/Makefile
++++ b/Makefile
+@@ -21,3 +21,3 @@
+ LUCI_TITLE:=Proton2025 - Elegant Dark Theme for LuCI
+-LUCI_DEPENDS:=+luci-base +uhttpd-mod-ubus
++LUCI_DEPENDS:=+luci-base
+ LUCI_PKGARCH:=all

@@ -1,7 +1,12 @@
 # OpenWrt NSS
 
 This started out as a private repo for building a variant of the work by [Qosmio](https://github.com/qosmio/openwrt-ipq) refining NSS usability on various Qualcomm platforms.
-However, more recently, the focus has turned to the work being done by [JuliusBairaktaris](https://github.com/JuliusBairaktaris/openwrt-nss-edma) in the same area in the absence of Qosmio.
+However, more recently, the focus has turned to the work being done by [JuliusBairaktaris](https://github.com/JuliusBairaktaris/openwrt-ppe-nss) in the same area in the absence of Qosmio.
+
+The workflow now builds the `ppe-nss` branch with PPE wired offload and the
+new NSS Wi-Fi driver. See [the SLUDGE migration notes](docs/PPE-NSS-MIGRATION.md)
+before flashing: these mesh builds select NSS firmware 11.4 on first boot
+and convert the old SQM backend to `hw_ppe.qos` while keeping settings.
 
 I personally only have an interest in two targets on the ipq807x platform, and have added a few custom packages as well. If you happen to be building for the Linksys MX4200 v1 and v2, then all you need to do is adjust the R2 output stuff and add secrets for the Discord related things too as it'll fail without the correct changes! 😅
 
