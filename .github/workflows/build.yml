@@ -789,9 +789,9 @@ jobs:
                         type: 10,
                         content: (
                           if $ok then
-                            "# ✅ OpenWrt EDMA/NSS build succeeded!"
+                            "# ✅ OpenWrt PPE/NSS build succeeded!"
                           else
-                            "# ❌ OpenWrt EDMA/NSS build failed!"
+                            "# ❌ OpenWrt PPE/NSS build failed!"
                           end
                         )
                       }
