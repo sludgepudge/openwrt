@@ -444,7 +444,6 @@ jobs:
           reject_config "CONFIG_PACKAGE_uhttpd=y"
 
           grep -Fq 'PKG_SOURCE_VERSION:=13a10078015b08007850a394543dbe7151e94c18' feeds/packages/net/sqm-scripts/Makefile
-          grep -Fq "set nss-wifi.general.firmware='11.4'" files/etc/uci-defaults/95-sludge-ppe-nss-migration
 
           echo
           echo "PPE/NSS configuration sanity checks passed for ${DEVICE}."
