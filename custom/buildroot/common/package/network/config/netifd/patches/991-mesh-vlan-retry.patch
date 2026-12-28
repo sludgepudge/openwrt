@@ -1,0 +1,178 @@
+diff --git a/bridge.c b/bridge.c
+index c794e58..d821db1 100644
+--- a/bridge.c
++++ b/bridge.c
+@@ -199,6 +199,8 @@ struct bridge_member {
+ 	struct bridge_state *bst;
+ 	struct device_user dev;
+ 	struct uloop_timeout check_timer;
++	struct uloop_timeout mesh_retry;
++	unsigned int mesh_attempt, mesh_waits;
+ 	struct bridge_member_vlans vlans[__BRIDGE_VLAN_SRC_MAX];
+ 	struct bridge_port_vlan *applied;
+ 	int n_applied;
+@@ -1292,6 +1294,7 @@ bridge_free_member(struct bridge_member *bm)
+ 
+ 	device_remove_user(&bm->dev);
+ 	uloop_timeout_cancel(&bm->check_timer);
++	uloop_timeout_cancel(&bm->mesh_retry);
+ 
+ 	/*
+ 	 * When reloading the config and moving a device from one bridge to
+@@ -1379,6 +1382,96 @@ bridge_member_check_cb(struct uloop_timeout *t)
+ 	bridge_enable_member(bm);
+ }
+ 
++static bool bridge_member_restore(struct bridge_member *bm);
++
++/* Local policy: only configured implicit mesh0 VIDs on matching bridges. */
++static bool
++mesh_pair(struct bridge_member *bm)
++{
++	struct device *dev = bm->dev.dev;
++	const char *vid;
++
++	if (!dev || !dev->type || strcmp(dev->type->name, "VLAN") ||
++	    strncmp(bm->name, "mesh0.", 6) || strcmp(dev->ifname, bm->name))
++		return false;
++
++	vid = bm->name + 6;
++	return (!strcmp(vid, "10") || !strcmp(vid, "20") ||
++		!strcmp(vid, "30") || !strcmp(vid, "40")) &&
++		!strncmp(bm->bst->dev.ifname, "br-", 3) &&
++		!strcmp(bm->bst->dev.ifname + 3, vid);
++}
++
++static void
++mesh_schedule(struct bridge_member *bm)
++{
++	static const int delays[] = { 5000, 10000, 20000, 40000, 60000 };
++
++	if (bm->mesh_attempt >= ARRAY_SIZE(delays)) {
++		netifd_log_message(L_WARNING, "mesh-vlan: %s retries exhausted\n", bm->name);
++		return;
++	}
++
++	uloop_timeout_set(&bm->mesh_retry, delays[bm->mesh_attempt++]);
++}
++
++static void
++bridge_member_apply_mtu(struct bridge_state *bst)
++{
++	/*
++	 * Adding a bridge member can overwrite the bridge mtu
++	 * in the kernel, apply the bridge settings in case the
++	 * bridge mtu is set
++	 */
++	system_if_apply_settings(&bst->dev, &bst->dev.settings,
++				 DEV_OPT_MTU | DEV_OPT_MTU6);
++}
++
++static void
++mesh_retry_cb(struct uloop_timeout *t)
++{
++	struct bridge_member *bm = container_of(t, struct bridge_member, mesh_retry);
++	struct device *dev = bm->dev.dev;
++	struct device *parent;
++
++	if (!mesh_pair(bm) || !bm->cfg_owned || bm->hp_owned || !bm->bst->dev.active ||
++	    !bm->bst->active || bm->active || bm->present || bm->dev.claimed ||
++	    dev->active || !dev->present || dev->settings.auth) {
++		netifd_log_message(L_NOTICE, "mesh-vlan: %s retry stopped cfg=%d hotplug=%d bridge=%d/%d member=%d/%d claimed=%d device=%d/%d auth=%d\n",
++				   bm->name, bm->cfg_owned, bm->hp_owned, bm->bst->dev.active,
++				   bm->bst->active, bm->active, bm->present, bm->dev.claimed,
++				   dev ? dev->active : 0, dev ? dev->present : 0, dev ? !!dev->settings.auth : 0);
++		return;
++	}
++
++	if (if_nametoindex(dev->ifname)) {
++		netifd_log_message(L_WARNING, "mesh-vlan: %s already exists, leaving untouched\n", bm->name);
++		return;
++	}
++
++	parent = device_find("mesh0");
++	if (!parent || !parent->external || !parent->present || !parent->link_active) {
++		if (bm->mesh_waits++ < 12)
++			uloop_timeout_set(&bm->mesh_retry, 5000);
++		else
++			netifd_log_message(L_WARNING, "mesh-vlan: %s parent wait expired\n", bm->name);
++		return;
++	}
++
++	if (!bridge_member_restore(bm))
++		return;
++
++	netifd_log_message(L_NOTICE, "mesh-vlan: %s retry %u\n", bm->name, bm->mesh_attempt);
++	if (bridge_enable_member(bm)) {
++		mesh_schedule(bm);
++		return;
++	}
++
++	bridge_member_apply_mtu(bm->bst);
++	netifd_log_message(L_NOTICE, "mesh-vlan: %s attached to %s after retry\n",
++			   bm->name, bm->bst->dev.ifname);
++}
++
+ static void
+ bridge_member_cb(struct device_user *dep, enum device_event ev)
+ {
+@@ -1400,16 +1493,15 @@ bridge_member_cb(struct device_user *dep, enum device_event ev)
+ 		if (!bst->dev.active)
+ 			break;
+ 
+-		if (bridge_enable_member(bm))
++		if (bridge_enable_member(bm)) {
++			if (ev == DEV_EVENT_ADD && !bm->present && mesh_pair(bm)) {
++				bm->mesh_attempt = bm->mesh_waits = 0;
++				mesh_schedule(bm);
++			}
+ 			break;
++		}
+ 
+-		/*
+-		 * Adding a bridge member can overwrite the bridge mtu
+-		 * in the kernel, apply the bridge settings in case the
+-		 * bridge mtu is set
+-		 */
+-		system_if_apply_settings(&bst->dev, &bst->dev.settings,
+-					 DEV_OPT_MTU | DEV_OPT_MTU6);
++		bridge_member_apply_mtu(bst);
+ 		break;
+ 	case DEV_EVENT_LINK_UP:
+ 		if (!bst->has_vlans)
+@@ -1427,6 +1519,7 @@ bridge_member_cb(struct device_user *dep, enum device_event ev)
+ 		bridge_disable_member(bm, true);
+ 		break;
+ 	case DEV_EVENT_REMOVE:
++		uloop_timeout_cancel(&bm->mesh_retry);
+ 		if (bm->hp_owned && !bm->cfg_owned && !dev->sys_present) {
+ 			vlist_delete(&bst->members, &bm->node);
+ 			return;
+@@ -1449,8 +1542,10 @@ bridge_set_down(struct bridge_state *bst)
+ 	uloop_timeout_cancel(&bst->retry);
+ 	bst->set_state(&bst->dev, false);
+ 
+-	vlist_for_each_element(&bst->members, bm, node)
++	vlist_for_each_element(&bst->members, bm, node) {
++		uloop_timeout_cancel(&bm->mesh_retry);
+ 		bridge_disable_member(bm, false);
++	}
+ 
+ 	bridge_disable_interface(bst);
+ 
+@@ -1610,6 +1705,7 @@ bridge_alloc_member(struct bridge_state *bst, const char *name,
+ 	bm->bst = bst;
+ 	bm->dev.cb = bridge_member_cb;
+ 	bm->check_timer.cb = bridge_member_check_cb;
++	bm->mesh_retry.cb = mesh_retry_cb;
+ 	for (i = 0; i < __BRIDGE_VLAN_SRC_MAX; i++)
+ 		avl_init(&bm->vlans[i].vlans, bridge_avl_cmp_u16, false, NULL);
+ 	strcpy(bm->name, name);
+@@ -1651,6 +1747,7 @@ bridge_member_update(struct vlist_tree *tree, struct vlist_node *node_new,
+ 			if (!dev || dev == bm->dev.dev)
+ 				return;
+ 
++			uloop_timeout_cancel(&bm->mesh_retry);
+ 			bridge_remove_member(bm);
+ 			device_add_user(&bm->dev, dev);
+ 			return;

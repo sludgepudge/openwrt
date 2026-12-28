@@ -19,3 +19,18 @@ As `Dropbear` is omitted in favour of `OpenSSH` and password authentication is a
 
 ---
 *yes I know the commits are messy, I hate public repos because they show how incompetent I am! but they also give unlimited free minutes for GH Actions* 🫣😅 *don't judge me for the commit history on this repo please!*
+
+### Mesh VLAN startup recovery
+
+Both profiles include a bounded netifd retry for configured implicit
+`mesh0.10`, `.20`, `.30` and `.40` members of the matching `br-10` through
+`br-40` bridges. A late member add can fail before the wireless parent
+is usable. Carrier can then appear without another add event.
+
+After a failed add, netifd retries at intervals of 5, 10, 20, 40 and 60
+seconds, with up to 60 additional seconds waiting for the external parent.
+It skips existing links and cancels on removal or bridge shutdown.
+No UCI changes are required. On systems using this layout, run
+`check-mesh` after STP convergence and inspect `logread -e mesh-vlan`.
+Reassess this patch when upstream changes bridge member or parent handling.
+Retire it once upstream recovery covers the failed-add case on both profiles.

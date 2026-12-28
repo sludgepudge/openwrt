@@ -1,0 +1,28 @@
+#!/bin/sh
+# Read-only. Run locally on an AP after startup and STP convergence.
+bad=0
+echo "Host $(uname -n)  uptime $(cut -d. -f1 /proc/uptime)s"
+for dev in mesh0 mesh0.10 mesh0.20 mesh0.30 mesh0.40; do
+    state=$(ubus call network.device status "{\"name\":\"$dev\"}") || state=''
+    up=$(jsonfilter -s "$state" -e '@.up' 2>/dev/null)
+    carrier=$(jsonfilter -s "$state" -e '@.carrier' 2>/dev/null)
+    idx=$(cat "/sys/class/net/$dev/ifindex" 2>/dev/null)
+    result=OK
+    if [ -z "$idx" ]; then result=MISSING
+    elif [ "$carrier" != true ]; then result=NO-CARRIER
+    elif [ "$up" != true ]; then result=UNCLAIMED
+    fi
+    if [ "$dev" != mesh0 ] && [ -n "$idx" ]; then
+        vid=${dev#mesh0.}
+        port="/sys/class/net/br-$vid/brif/$dev"
+        if ! awk -v name="$dev" -v vid="$vid" '$1==name && $3==vid && $5=="mesh0"{ok=1} END{exit !ok}' /proc/net/vlan/config; then
+            result=CHECK-TAG
+        elif [ ! -d "$port" ]; then result=WRONG-BRIDGE
+        elif [ "$(cat "$port/state" 2>/dev/null)" != 3 ]; then result=NOT-FORWARDING
+        fi
+    fi
+    echo "$dev  index=${idx:-none}  netifd_up=${up:-unknown}  carrier=${carrier:-unknown}  $result"
+    [ "$result" = OK ] || bad=1
+done
+logread | grep -F 'mesh-vlan:' | tail -80
+exit "$bad"
